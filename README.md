@@ -1,31 +1,52 @@
-# DIVA Mod Loader
+# DIVA Mod Loader (arm64 branch)
 
-DIVA Mod Loader (DML) is a mod loader for Hatsune Miku: Project DIVA Mega Mix+. It allows you to make file replacement mods without hassle and provides extra features for convenience.
+Fork of [DIVA Mod Loader](https://github.com/blueskythlikesclouds/DivaModLoader) (`v0.0.16`) for Hatsune Miku: Project DIVA Mega Mix+ with ARM64EC Proton support (Armada OS and similar ARM64 Linux setups).
 
-You can use [DIVA Mod Manager](https://github.com/TekkaGB/DivaModManager), [d4m](https://github.com/Brod8362/d4m) or [Rust4Diva](https://github.com/R3alCl0ud/Rust4Diva) as a front-end for DML.
+`master` stays synced with upstream. ARM64EC changes and dual-version release builds live on the `arm64` branch.
+
+## Why an ARM64EC build is needed
+
+Under ARM64EC Proton (`Proton 11.0 (ARM64)`, `proton-cachyos-arm64`), `DivaMegaMix.exe`, `dinput8.dll`, and DLL mods run as x86_64 code under FEX, while Wine system DLLs and DXVK (`d3d11.dll`, `dxgi.dll`) run as native ARM64EC code.
+
+Upstream DML calls x64 Microsoft Detours (`DetourAttach`) on `d3d11!D3D11CreateDeviceAndSwapChain` and `dxgi!IDXGISwapChain::Present` / `ResizeBuffers`. Writing x86_64 jump opcodes into ARM64EC functions crashes the game on the first frame with `0xc000001d` (`EXCEPTION_ILLEGAL_INSTRUCTION`).
+
+DML still has to compile as an x64 DLL because it includes x86_64 MASM hooks, patches `DivaMegaMix.exe` directly, and loads x86_64 community DLL mods. The `DML_ARM64EC_COMPAT` build changes how DML hooks across the x64/ARM64EC boundary instead:
+
+- `Dependencies/Helpers.h`: `INSTALL_VTABLE_HOOK` replaces the COM vtable pointer slot via `VirtualProtect` instead of calling `DetourAttach` on `dxgi.dll`. `WRITE_MEMORY` and `WRITE_NOP` call `FlushInstructionCache` so FEX drops stale translated blocks.
+- `Source/DivaModLoader/CodeLoader.cpp`: Patches the `D3D11CreateDeviceAndSwapChain` IAT slot inside `DivaMegaMix.exe` instead of detouring `d3d11.dll`. RenderDoc still works because the original imported pointer is preserved.
+- `Source/DivaModLoader/Context.cpp`: Loads system `dinput8.dll` lazily with a mutex/atomic guard, rejects self-handles to avoid recursion, and returns `E_FAIL` if resolution fails.
+- `Source/DivaModLoader/Patches.cpp`: Resolves `steam_api64.dll` during `Patches::init()` instead of in a static initializer under the `DllMain` loader lock.
+
+## Downloads
+
+Each [release](../../releases) ships two x64 packages (plus standalone DLLs and PDBs):
+
+| Package | Use on | D3D11 / DXGI hooks |
+|---|---|---|
+| `DivaModLoader-win-x64.zip` | Windows, Steam Deck, x86_64 Proton | Upstream `DetourAttach` |
+| `DivaModLoader-arm64ec-x64.zip` | Armada OS, ARM64EC Proton (also works on Windows) | IAT hook + COM vtable slot patch (`DML_ARM64EC_COMPAT`) |
+
+If you download a standalone DLL (`dinput8-win-x64.dll` or `dinput8-arm64ec-x64.dll`), rename it to `dinput8.dll`.
 
 ## Installation
 
-* Download the latest version from the [Releases](https://github.com/blueskythlikesclouds/DivaModLoader/releases) page.
-* Extract everything to where **DivaMegaMix.exe** is located.
-* **dinput8.dll**, **config.toml** and **mods** must be next to this executable file.
-* Linux users (including Steam Deck) additionally need to do the following:
-    1. Right click the game on Steam.
-    2. Select Properties -> Launch Options.
-    3. Enter `WINEDLLOVERRIDES='dinput8.dll=n,b' %command%` as the command.
-* MacOS users (using Apple's Game Port Toolkit) additionaly need to do the following:
-    1. Open winecfg (in Terminal write `gameportingtoolkit ~/change-to-your-prefix-name winecfg`)  
-    2. Select Libraries
-    3. Open the dropdown menu -> select from the list `dinput8.dll` -> press Add
-    4. Make sure it says `dinput8(native, builtin)`. if not, press Edit and select `Native and Builtin`.
+Extract `dinput8.dll` next to `DivaMegaMix.exe`. On a fresh install, extract `config.toml` and `mods/` as well; if you already have them, replace only `dinput8.dll`.
 
-Some mods may require specific versions of the Visual C++ Redistributable to be installed on your system, even though DIVA Mod Loader itself doesn't need them. To ensure full compatibility with all mods, please install [Visual C++ Redistributable Runtimes All-in-One](https://www.techpowerup.com/download/visual-c-redistributable-runtime-package-all-in-one/).
+- On Windows, no extra step is needed.
+- On Steam Deck or x86_64 Linux, use `DivaModLoader-win-x64.zip` and set Steam Launch Options to `WINEDLLOVERRIDES="dinput8=n,b" %command%`.
+- On Armada OS, use `DivaModLoader-arm64ec-x64.zip`, keep Steam Launch Options at `/usr/libexec/armada/armada-game-launch %command%`, and add `WINEDLLOVERRIDES` = `dinput8=n,b` in Armada Control -> Compatibility -> Environment Variables.
+  If you prefer Steam Launch Options instead, put `WINEDLLOVERRIDES="dinput8=n,b"` before `/usr/libexec/armada/armada-game-launch %command%`. Putting it after fails because `armada-game-launch` passes its arguments straight to `execv`.
 
-## Features
+### Third-party DLL mods on ARM64EC
 
-### Configuration File
+This build fixes DML's own DirectX hooks. A mod that skips DML's `D3DInit`/`OnFrame`/`OnResize` exports and runs Detours or MinHook directly on `dxgi.dll` or `d3d11.dll` will still hit `0xc000001d` on ARM64EC DXVK.
 
-**config.toml** located next to **dinput8.dll** allows you to configure the behavior of DML.
+- For High Frame Rate, use the ARM64EC build from [aliceric27/diva-highframerate](https://github.com/aliceric27/diva-highframerate).
+- For closed-source mods that directly inline-hook DXGI/D3D11, either disable the mod or drop x86_64 DXVK DLLs (`d3d11.dll`, `dxgi.dll`) next to `DivaMegaMix.exe` with `WINEDLLOVERRIDES="dinput8,dxgi,d3d11=n,b"`.
+
+## Configuration
+
+`config.toml` next to `dinput8.dll`:
 
 ```toml
 enabled = true
@@ -34,16 +55,12 @@ mods = "mods"
 priority = ["Example Mod 1", "Example Mod 2"]
 ```
 
-* **enabled**: Whether the mod loader is enabled.  
-* **console**: Whether a console window is going to be created.  
-* **mods**: The directory where mods are stored.  
-* **priority**: A list of mod folders to load, with the first mod in the array having the highest priority.
+- `enabled`: Turns the mod loader on or off.
+- `console`: Opens a debug console window.
+- `mods`: Folder containing mods.
+- `priority`: Load order (first entry wins). Omit to load folders alphabetically.
 
-The priority array is automatically set by mod managers. If you're not using a mod manager, you can delete the priority array from the config file. This will make mods load in alphabetical order from the mods folder, with the mod at the top of the list having the highest priority. This is the default behavior if you have installed DML directly from the GitHub page without a mod manager.
-
-### Mod Loading
-
-Each mod contains a **config.toml** file located within the mod directory.
+Each mod folder needs its own `config.toml`:
 
 ```toml
 enabled = true
@@ -57,129 +74,20 @@ date = "27.05.2022"
 author = "Skyth"
 ```
 
-* **enabled**: Whether the mod is going to be loaded.  
-* **include**: A list of directories to scan when doing external file replacements. Most mods only need `"."` as the value. If your mod only contains a DLL file without replacing any files, you should remove this property.  
-* **dll**: A list of DLL files to load. You should remove this property if your mod doesn't utilize any DLL files, otherwise you are going to receive errors at startup.  
+Supported mod features are unchanged from upstream: `rom/` file replacement, `mod_*_db` databases, `lang2/mod_str_array.toml`, `spr_sel_pvtmb_{mod_name}.farc` thumbnails, and DLL lifecycle exports (`PreInit`, `Init`, `PostInit`, `D3DInit`, `OnFrame`, `OnResize`).
 
-Rest of the properties should be self-explanatory and are not used by DML. They are only used by mod managers to display information about the mod if it wasn't downloaded from GameBanana. However, please make sure to use version/date values in the same format as the given example.
+## Building
 
-### File Replacement
+Requires Windows with Visual Studio 2022 (`v143` x64 C++ toolset and MASM):
 
-An example mod file structure is as follows:
+```powershell
+# Normal Windows build
+msbuild .\Source\DivaModLoader.sln /t:Rebuild /p:Configuration=Release /p:Platform=x64
 
-* mods
-  * Example Mod
-    * config.toml
-    * rom
-      * objset
-        * mikitm001.farc
-      * lang2
-        * mod_str_array.toml
-    * rom_steam_en
-      * rom
-        * 2d
-          * spr_gam_cmn.farc
-
-As you can see, the files are organized in a way that is similar to the CPKs. However, most of the time, you only need to use the main **rom** directory. Rest of the **rom** directories are used to replace files for specific languages.
-
-### Mod Database Loading
-
-DML can load mod databases which contain entries only relevant to the mod. This makes it possible for multiple mods to co-exist without conflicts. For example, when adding a new song, you can add its PV entry to **mod_pv_db.txt** file without having to include entries from the base game or other mods.
-
-This works with all database types, **mod_obj_db.bin**, **mod_tex_db.bin**, **mod_aet_db.bin**, etc. However, please note that ID conflicts are still an issue when using this method. Automatic ID conflict fixing is planned to be implemented in the future.
-
-### Mod String Array Loading
-
-Mods cannot replace **str_array.bin** files without overriding each other. As a solution, DML can load **mod_str_array.toml** files located in the **lang2** directory with entries only relevant to the mod.
-
-An example string array file from the [Mikudayo/Mikunano mod](https://gamebanana.com/mods/384277) is as follows:
-
-```toml
-1273 = "Mikudayo"
-cn.1273 = "MIKUDAYO"
-kr.1273 = "미쿠다요"
-tw.1273 = "MIKUDAYO"
-1274 = "Mikunano"
-cn.1274 = "MIKUNANO"
-kr.1274 = "미쿠나노"
-tw.1274 = "MIKUNANO"
+# ARM64EC-compatible build
+msbuild .\Source\DivaModLoader.sln /t:Rebuild /p:Configuration=Release /p:Platform=x64 /p:Arm64EcCompat=true
 ```
 
-An `id = "value"` pair declares a string for all languages. If you want to declare a string for a specific language, you need to prefix the id with the language code. For example, `cn.1273 = "MIKUDAYO"` declares the string for Chinese. Language specific strings take precedence over the global ones.
+MSBuild outputs `Source\DivaModLoader\bin\Release\DivaModLoader.dll`. Rename it to `dinput8.dll` before copying it to the game folder.
 
-Please make sure all strings are wrapped in quotes.
-
-#### Grouped String Arrays
-
-When following the original string array file layout, a few limitations arise. For instance, since modules have their specific range starting from 275, adding too many module names outside the range could override customize item names. To solve this issue, DML provides a feature where you can specify strings in separate named arrays by their original ID, without worrying about accidentally overriding other strings.
-
-To demonstrate this format, the previous string array example can be redone as follows:
-
-```toml
-module.998 = "Mikudayo"
-cn.module.998 = "MIKUDAYO"
-kr.module.998 = "미쿠다요"
-tw.module.998 = "MIKUDAYO"
-module.999 = "Mikunano"
-cn.module.999 = "MIKUNANO"
-kr.module.999 = "미쿠나노"
-tw.module.999 = "MIKUNANO"
-```
-
-In this example, 998/999 numbers correspond to the module IDs, instead of the 1273/1274 in the previous example where the required offset number 275 was added to them. **Modders are advised to exclusively use this format.** 
-
-All of the following string types are supported, and the same ID rule applies to all of them:
-
-* module
-* customize
-* cstm_item
-* btn_se
-* slide_se
-* chainslide_se
-* slidertouch_se
-
-Please note that both formats can be used at the same time in the same file.
-
-### Mod Thumbnail Loading
-
-When adding small PV thumbnails, they always conflict as there is only ever one `spr_sel_pvtmb.farc` file. As a solution, DML can load thumbnails from other sprite sets. These sets should be named as `spr_sel_pvtmb_{mod_name}.farc`. For example, `spr_sel_pvtmb_my_amazing_mod_pack.farc`. Be sure to use distinctive names to avoid conflicts with other mods.
-
-These files must have a corresponding `spr_db` entry which must contain the `SPR_SEL_PVTMB_XXX` sprite entries for your modded songs. DML will load the corresponding set they come from. Make sure your new sprite set contains only the songs included in your mod, and that all sprite and sprite set IDs are unique. It is recommended to generate murmur hashes with [Miku Miku Model](https://github.com/blueskythlikesclouds/MikuMikuLibrary) and use them as IDs.
-
-### DLL Loading
-
-DML allows you to inject your own code into the game by loading DLL files. Certain functions can be exposed in the DLLs for initialization and per frame updates.
-
-```cpp
-extern "C"
-{
-    void __declspec(dllexport) PreInit() {}
-
-    void __declspec(dllexport) Init() {}
-
-    void __declspec(dllexport) PostInit() {}
-
-    void __declspec(dllexport) D3DInit(IDXGISwapChain* swapChain, ID3D11Device* device, ID3D11DeviceContext* deviceContext) {}
-
-    void __declspec(dllexport) OnFrame(IDXGISwapChain* swapChain) {}	
-
-    void __declspec(dllexport) OnResize(IDXGISwapChain* swapChain) {}
-}
-```
-
-* **PreInit** is called before any of the game's global variables are initialized. You only need to use this if you want to hook into C++ static initializers.  
-* **Init** is called after the game's global variables are initialized. This is likely going to be the function where you initialize your mod and inject code. You cannot hook into C++ static initializers from this function as they have been called already.  
-* **PostInit** is called after every DLL mod is initialized. This is a pretty niche use case and you probably won't need it.
-* **D3DInit** is called in **D3D11CreateDeviceAndSwapChain** after the device gets initialized. You could use this (along with **OnFrame**) to hook ImGui into the game.
-* **OnFrame** is called before the game's frame is presented to the screen. You can use this to execute logic per frame.  
-* **OnResize** is called after the game's buffers are resized.
-
-You can omit functions that you don't need to use. They are not required to be declared.
-
-You can use different naming conventions for your functions, eg. **PreInit**, **preInit** and **pre_init**.
-
-The current directory is changed to where the DLL is located before any of the **Init** functions are called. This is useful if you want to use relative paths.
-
-Please refrain from executing any logic in **DllMain**, use these exported functions instead. **DllMain** has too many limitations and issues to be considered reliable.
-
-It’s recommended to statically link the runtime in your DLL. In Visual Studio, you can do this by setting `Configuration Properties -> C/C++ -> Code Generation -> Runtime Library` to `Multi-threaded (/MT)` for the release configuration and `Multi-threaded Debug (/MTd)` for the debug configuration. This ensures that your mod will load properly even if the user doesn't have the required runtime installed on their system.
+Original DIVA Mod Loader by [Skyth](https://github.com/blueskythlikesclouds/DivaModLoader). MIT License, see [LICENSE.md](LICENSE.md).

@@ -1,11 +1,18 @@
-name: Build DIVA Mod Loader
+name: Build & Package DIVA Mod Loader (Win & ARM64EC)
 
 on:
   push:
     branches:
-      - master
+      - arm64
+    tags:
+      - "v*"
   pull_request:
-    types: [opened, synchronize]
+    branches:
+      - arm64
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -13,22 +20,73 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up MSVC environment
         uses: microsoft/setup-msbuild@v2
 
-      - name: Build DIVA Mod Loader
-        run: msbuild .\Source\DivaModLoader.sln /p:Configuration=Release
+      - name: Build Normal Windows version (Release | x64)
+        run: msbuild .\Source\DivaModLoader.sln /t:Rebuild /p:Configuration=Release /p:Platform=x64 /m
 
-      - name: Upload Artifact
+      - name: Package Normal Windows version
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\win, dist\raw, dist\pdb | Out-Null
+          Copy-Item .\Source\DivaModLoader\bin\Release\DivaModLoader.dll dist\win\dinput8.dll
+          Copy-Item .\Source\DivaModLoader\bin\Release\DivaModLoader.dll dist\raw\dinput8-win-x64.dll
+          Copy-Item .\Source\DivaModLoader\bin\Release\DivaModLoader.pdb dist\pdb\DivaModLoader-win-x64.pdb
+          Copy-Item .\Resources\config.toml dist\win\config.toml
+          Copy-Item -Recurse .\Resources\mods dist\win\mods
+          Copy-Item .\LICENSE.md dist\win\LICENSE.md
+          Compress-Archive -Path dist\win\* -DestinationPath dist\DivaModLoader-win-x64.zip -Force
+
+      - name: Build ARM64EC-compatible version (Release | x64 | DML_ARM64EC_COMPAT)
+        run: msbuild .\Source\DivaModLoader.sln /t:Rebuild /p:Configuration=Release /p:Platform=x64 /p:Arm64EcCompat=true /m
+
+      - name: Package ARM64EC-compatible version
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\arm64ec, dist\raw, dist\pdb | Out-Null
+          Copy-Item .\Source\DivaModLoader\bin\Release\DivaModLoader.dll dist\arm64ec\dinput8.dll
+          Copy-Item .\Source\DivaModLoader\bin\Release\DivaModLoader.dll dist\raw\dinput8-arm64ec-x64.dll
+          Copy-Item .\Source\DivaModLoader\bin\Release\DivaModLoader.pdb dist\pdb\DivaModLoader-arm64ec-x64.pdb
+          Copy-Item .\Resources\config.toml dist\arm64ec\config.toml
+          Copy-Item -Recurse .\Resources\mods dist\arm64ec\mods
+          Copy-Item .\LICENSE.md dist\arm64ec\LICENSE.md
+          Compress-Archive -Path dist\arm64ec\* -DestinationPath dist\DivaModLoader-arm64ec-x64.zip -Force
+
+      - name: Upload Release Package Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DivaModLoader
-          path: .\Source\DivaModLoader\bin\Release\DivaModLoader.dll
+          name: DivaModLoader-builds
+          path: |
+            dist\DivaModLoader-win-x64.zip
+            dist\DivaModLoader-arm64ec-x64.zip
+            dist\raw\dinput8-win-x64.dll
+            dist\raw\dinput8-arm64ec-x64.dll
 
-      - name: Upload Artifact PDB
+      - name: Upload PDB Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DivaModLoader-PDB
-          path: .\Source\DivaModLoader\bin\Release\DivaModLoader.pdb
+          name: DivaModLoader-PDBs
+          path: |
+            dist\pdb\DivaModLoader-win-x64.pdb
+            dist\pdb\DivaModLoader-arm64ec-x64.pdb
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag `
+            dist\DivaModLoader-win-x64.zip `
+            dist\DivaModLoader-arm64ec-x64.zip `
+            dist\raw\dinput8-win-x64.dll `
+            dist\raw\dinput8-arm64ec-x64.dll `
+            dist\pdb\DivaModLoader-win-x64.pdb `
+            dist\pdb\DivaModLoader-arm64ec-x64.pdb `
+            --title "DIVA Mod Loader $tag (Win & ARM64EC)" `
+            --notes "Includes both the standard Windows/x86_64 build (DivaModLoader-win-x64.zip) and the ARM64EC / Armada OS compatible build (DivaModLoader-arm64ec-x64.zip). Extract dinput8.dll next to DivaMegaMix.exe (rename standalone DLL to dinput8.dll if downloaded directly)." `
+            --verify-tag
