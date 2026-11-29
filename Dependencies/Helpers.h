@@ -42,6 +42,38 @@ const HMODULE MODULE_HANDLE = GetModuleHandle(nullptr);
     className##functionName* original##className##functionName; \
     returnType callingConvention implOf##className##functionName(className* This, __VA_ARGS__)
 
+#ifdef DML_ARM64EC_COMPAT
+#define INSTALL_VTABLE_HOOK(className, object, functionName, functionIndex) \
+    do { \
+        void** vtable = *(void***)(object); \
+        void* currentFn = vtable[functionIndex]; \
+        /* One saved original cannot forward a different vtable implementation safely. */ \
+        if (currentFn != nullptr && currentFn != (void*)&implOf##className##functionName && \
+            (original##className##functionName == nullptr || \
+             (void*)original##className##functionName == currentFn)) \
+        { \
+            DWORD oldProtect; \
+            if (VirtualProtect(&vtable[functionIndex], sizeof(void*), PAGE_READWRITE, &oldProtect)) \
+            { \
+                if (original##className##functionName == nullptr) \
+                    original##className##functionName = (className##functionName*)currentFn; \
+                vtable[functionIndex] = (void*)&implOf##className##functionName; \
+                VirtualProtect(&vtable[functionIndex], sizeof(void*), oldProtect, &oldProtect); \
+            } \
+        } \
+    } while(0)
+
+#define WRITE_MEMORY(location, type, ...) \
+    do { \
+        void* writeMemLoc = (void*)(location); \
+        const type writeMemData[] = { __VA_ARGS__ }; \
+        DWORD writeMemOldProtect; \
+        VirtualProtect(writeMemLoc, sizeof(writeMemData), PAGE_EXECUTE_READWRITE, &writeMemOldProtect); \
+        memcpy(writeMemLoc, writeMemData, sizeof(writeMemData)); \
+        VirtualProtect(writeMemLoc, sizeof(writeMemData), writeMemOldProtect, &writeMemOldProtect); \
+        FlushInstructionCache(GetCurrentProcess(), writeMemLoc, sizeof(writeMemData)); \
+    } while(0)
+#else
 #define INSTALL_VTABLE_HOOK(className, object, functionName, functionIndex) \
     do { \
         if (original##className##functionName == nullptr) \
@@ -63,6 +95,7 @@ const HMODULE MODULE_HANDLE = GetModuleHandle(nullptr);
         memcpy(writeMemLoc, writeMemData, sizeof(writeMemData)); \
         VirtualProtect(writeMemLoc, sizeof(writeMemData), writeMemOldProtect, &writeMemOldProtect); \
     } while(0)
+#endif
 
 #define WRITE_JUMP(location, function) \
     do { \
@@ -89,4 +122,5 @@ const HMODULE MODULE_HANDLE = GetModuleHandle(nullptr);
         for (size_t i = 0; i < writeNopCount; i++) \
             *((uint8_t*)writeNopLoc + i) = 0x90; \
         VirtualProtect(writeNopLoc, writeNopCount, writeNopOldProtect, &writeNopOldProtect); \
+        FlushInstructionCache(GetCurrentProcess(), writeNopLoc, writeNopCount); \
     } while(0)

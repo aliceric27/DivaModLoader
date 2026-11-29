@@ -13,10 +13,57 @@
 #include "PvLoader.h"
 #include "ThumbnailLoader.h"
 
-HRESULT(*originalDirectInput8Create)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
-extern "C" __declspec(dllexport) HRESULT DirectInput8Create(HINSTANCE hinst, DWORD dwVersion, REFIID riidltf, LPVOID* ppvOut, LPUNKNOWN punkOuter)
+#include <atomic>
+#include <mutex>
+
+static HMODULE g_selfModule = nullptr;
+using DirectInput8CreateDelegate = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+static std::atomic<DirectInput8CreateDelegate> originalDirectInput8Create{ nullptr };
+
+static void resolveOriginalDirectInput8()
 {
-    return originalDirectInput8Create(hinst, dwVersion, riidltf, ppvOut, punkOuter);
+    static std::mutex resolveMutex;
+    const std::lock_guard<std::mutex> lock(resolveMutex);
+    if (originalDirectInput8Create.load() != nullptr)
+        return;
+
+    wchar_t systemPath[MAX_PATH];
+    const UINT length = GetSystemDirectoryW(systemPath, _countof(systemPath));
+    if (length == 0 || length >= _countof(systemPath))
+        return;
+
+    const std::wstring originalPath = std::wstring(systemPath, length) + L"\\dinput8.dll";
+    const HMODULE original = LoadLibraryW(originalPath.c_str());
+    if (original != nullptr && original != g_selfModule)
+    {
+        const auto entryPoint = (DirectInput8CreateDelegate)GetProcAddress(original, "DirectInput8Create");
+        if (entryPoint != nullptr)
+        {
+            originalDirectInput8Create.store(entryPoint);
+            return; // Keep the module loaded while its entry point is in use.
+        }
+    }
+
+    if (original != nullptr)
+        FreeLibrary(original);
+}
+
+extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE hinst, DWORD dwVersion, REFIID riidltf, LPVOID* ppvOut, LPUNKNOWN punkOuter)
+{
+    auto original = originalDirectInput8Create.load();
+    if (original == nullptr)
+    {
+        resolveOriginalDirectInput8();
+        original = originalDirectInput8Create.load();
+    }
+
+    if (original == nullptr)
+    {
+        LOG("%s", "Failed to resolve the system dinput8.dll DirectInput8Create entry point.")
+        return E_FAIL;
+    }
+
+    return original(hinst, dwVersion, riidltf, ppvOut, punkOuter);
 }
 
 // DllMain: Do the least amount of work possible. We don't want to run into loader locks.
@@ -26,7 +73,10 @@ extern "C" __declspec(dllexport) HRESULT DirectInput8Create(HINSTANCE hinst, DWO
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH)
+    {
+        g_selfModule = instance;
         Context::preInit();
+    }
 
     return TRUE;
 }
@@ -74,11 +124,7 @@ void Context::preInit()
 
 void Context::init()
 {
-    wchar_t systemPath[MAX_PATH];
-    GetSystemDirectoryW(systemPath, MAX_PATH);
-    wcscat(systemPath, L"\\dinput8.dll");
-    HMODULE original = LoadLibraryW(systemPath);
-    originalDirectInput8Create = (HRESULT(*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN))GetProcAddress(original, "DirectInput8Create");
+    resolveOriginalDirectInput8();
 
     if (!Config::init())
         return;

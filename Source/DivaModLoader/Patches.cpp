@@ -1,7 +1,7 @@
 ﻿#include "Patches.h"
 #include "SigScan.h"
 
-HOOK(bool, __fastcall, SteamAPI_RestartAppIfNecessary, PROC_ADDRESS("steam_api64.dll", "SteamAPI_RestartAppIfNecessary"), uint32_t appid)
+HOOK(bool, __fastcall, SteamAPI_RestartAppIfNecessary, nullptr, uint32_t appid)
 {
     originalSteamAPI_RestartAppIfNecessary(appid);
     FILE* file = fopen("steam_appid.txt", "w");
@@ -68,8 +68,21 @@ SIG_SCAN
 
 void Patches::init()
 {
-    // Prevent SteamAPI_RestartAppIfNecessary.
-    INSTALL_HOOK(SteamAPI_RestartAppIfNecessary);
+    // Resolve Steam only during init, not under the static-initializer loader lock.
+    if (originalSteamAPI_RestartAppIfNecessary == nullptr)
+    {
+        HMODULE steamModule = GetModuleHandleA("steam_api64.dll");
+        if (steamModule == nullptr)
+            steamModule = LoadLibraryA("steam_api64.dll");
+
+        if (steamModule != nullptr)
+        {
+            originalSteamAPI_RestartAppIfNecessary = (SteamAPI_RestartAppIfNecessaryDelegate*)
+                GetProcAddress(steamModule, "SteamAPI_RestartAppIfNecessary");
+            if (originalSteamAPI_RestartAppIfNecessary != nullptr)
+                INSTALL_HOOK(SteamAPI_RestartAppIfNecessary);
+        }
+    }
 
     // Enable loose folder support.
     WRITE_MEMORY((uint8_t*)sigRomCheck1() + 0x10, uint8_t, 0xEB);

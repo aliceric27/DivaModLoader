@@ -203,11 +203,28 @@ void CodeLoader::init()
 
     if (!d3dInitEvents.empty() || !onFrameEvents.empty() || !onResizeEvents.empty())
     {
+#ifdef DML_ARM64EC_COMPAT
+        // Patch the game's IAT slot, not the (possibly ARM64EC) D3D11 code.
+        // Preserve the imported entry point for RenderDoc compatibility.
+        auto** iatSlot = (D3D11CreateDeviceAndSwapChainDelegate**)readInstrPtr(sigD3D11CreateDeviceAndSwapChain(), 0, 0x6);
+        if (iatSlot && *iatSlot && *iatSlot != implOfD3D11CreateDeviceAndSwapChain)
+        {
+            DWORD oldProtect;
+            if (VirtualProtect(iatSlot, sizeof(*iatSlot), PAGE_READWRITE, &oldProtect))
+            {
+                if (originalD3D11CreateDeviceAndSwapChain == nullptr)
+                    originalD3D11CreateDeviceAndSwapChain = *iatSlot;
+                *iatSlot = implOfD3D11CreateDeviceAndSwapChain;
+                VirtualProtect(iatSlot, sizeof(*iatSlot), oldProtect, &oldProtect);
+            }
+        }
+#else
         // load import address manually for RenderDoc compatibility
         originalD3D11CreateDeviceAndSwapChain =
             *(D3D11CreateDeviceAndSwapChainDelegate**)readInstrPtr(sigD3D11CreateDeviceAndSwapChain(), 0, 0x6);
 
         INSTALL_HOOK(D3D11CreateDeviceAndSwapChain);
+#endif
     }
 }
 
